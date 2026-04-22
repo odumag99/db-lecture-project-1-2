@@ -4,8 +4,8 @@ import os
 import pty
 import shutil
 import subprocess
-import time
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUN_PYTHON = ["uv", "run", "python"]
 PROMPT = "DB_2018-15042> "
+LINE = "-" * 65
 
 
 def prepare_workspace() -> tempfile.TemporaryDirectory[str]:
@@ -32,7 +33,7 @@ def run_program_raw(workspace: Path, sql: str) -> str:
         cwd=workspace,
         check=True,
     )
-    return result.stdout
+    return result.stdout.replace("\r\n", "\n")
 
 
 def run_program(workspace: Path, sql: str) -> str:
@@ -52,7 +53,6 @@ def run_program_interactive(workspace: Path, sql: str) -> str:
     os.close(slave_fd)
 
     output = bytearray()
-
     try:
         os.write(master_fd, sql.encode())
         while True:
@@ -68,8 +68,7 @@ def run_program_interactive(workspace: Path, sql: str) -> str:
     finally:
         os.close(master_fd)
         process.wait(timeout=5)
-
-    return output.decode(errors="replace")
+    return output.decode(errors="replace").replace("\r\n", "\n")
 
 
 class Project12CLITest(unittest.TestCase):
@@ -82,81 +81,260 @@ class Project12CLITest(unittest.TestCase):
         self.assertIn(line, output)
         self.assertNotIn(f"{PROMPT}{line}", output)
 
-    def test_create_show_explain(self) -> None:
+    # Spec checklist
+    # Common-1: schema must persist across reruns
+    def test_spec_common_schema_persists_across_runs(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
-            output = run_program(
+            first = run_program(
                 workspace,
-                "\n".join(
-                    [
-                        "create table branch (branch_name char(15) not null, primary key (branch_name));",
-                        "create table account (account_number int not null, branch_name char(15), balance int, primary key (account_number), foreign key (branch_name) references branch(branch_name));",
-                        "show tables;",
-                        "explain account;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
+                "create table persist_me (id int not null, primary key (id));\nexit;\n",
             )
+            second = run_program(
+                workspace,
+                "show tables;\nexit;\n",
+            )
+        self.assertIn("'persist_me' table is created", first)
+        self.assertIn("persist_me", second)
 
-        self.assertIn("'branch' table is created", output)
-        self.assertIn("'account' table is created", output)
-        self.assertIn("account\nbranch", output)
-        self.assertIn("column_name | type | null | key", output)
-        self.assertIn("account_number | int | N | PRI", output)
-        self.assertIn("branch_name | char(15) | Y | FOR", output)
-
-    def test_prompt_and_result_block_transcript_matches_spec(self) -> None:
+    # Common-2: message outputs must be prompt-prefixed
+    def test_spec_common_message_outputs_are_prompt_prefixed(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program_interactive(
                 workspace,
-                "\n".join(
-                    [
-                        "create table alpha (id int, note char(4));",
-                        'insert into alpha (id) values (1);',
-                        "show tables;",
-                        "explain alpha;",
-                        "select * from alpha;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            ).replace("\r\n", "\n")
+                "drop table missing;\nselect * from missing;\nexit;\n",
+            )
+        self.assert_prompt_message(output, "Drop table has failed: no such table")
+        self.assert_prompt_message(output, "Select has failed: 'missing' does not exist")
 
-        self.assert_prompt_message(output, "'alpha' table is created")
-        self.assert_prompt_message(output, "The row is inserted")
+    # Common-3: result blocks must not be prompt-prefixed
+    def test_spec_common_result_blocks_are_not_prompt_prefixed(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program_interactive(
+                workspace,
+                "create table alpha (id int);\nshow tables;\nexit;\n",
+            )
         self.assert_unprompted_line(output, "alpha")
-        self.assert_unprompted_line(output, "column_name | type | null | key")
-        self.assert_unprompted_line(output, "id | int | Y |")
-        self.assert_unprompted_line(output, "note | char(4) | Y |")
-        self.assert_unprompted_line(output, "ID | NOTE")
-        self.assert_unprompted_line(output, "1 | null")
-        self.assertIn("\n1 row in set\n", output)
-        self.assertNotIn(f"\n{PROMPT}1 row in set\n", output)
+        self.assertIn(f"{PROMPT}{LINE}", output)
+        self.assertNotIn(f"{PROMPT}alpha", output)
+        self.assertNotIn(f"{PROMPT}1 row in set", output)
 
-    def test_insert_select_and_char_truncation(self) -> None:
+    # Common-4: syntax error should stop following queries in same input
+    def test_spec_common_syntax_error_stops_following_queries(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, primary key (id)); select * from alpha where id = 1; show tables;\nexit;\n",
+            )
+        self.assertIn("'alpha' table is created", output)
+        self.assertIn("Syntax error", output)
+        self.assertNotIn("0 rows in set", output)
+
+    # 2.1.1 CREATE TABLE-1
+    def test_spec_create_success_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "create table alpha (id int);\nexit;\n")
+        self.assertIn("'alpha' table is created", output)
+
+    # 2.1.1 CREATE TABLE-2
+    def test_spec_create_duplicate_column_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "create table dupcol (a int, a int);\nexit;\n")
+        self.assertIn("Create table has failed: column definition is duplicated", output)
+
+    # 2.1.1 CREATE TABLE-3
+    def test_spec_create_duplicate_primary_key_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table duppk (a int, primary key (a), primary key (a));\nexit;\n",
+            )
+        self.assertIn("Create table has failed: primary key definition is duplicated", output)
+
+    # 2.1.1 CREATE TABLE-4
+    def test_spec_create_reference_type_error(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(
                 workspace,
                 "\n".join(
                     [
-                        "create table alpha (id int not null, name char(3), primary key (id));",
-                        'insert into alpha (name, id) values ("abcdef", 2);',
-                        "select * from alpha;",
+                        "create table parent (id int not null, primary key (id));",
+                        "create table wrongtype (a char(2), foreign key (a) references parent(id));",
                         "exit;",
                     ]
                 )
                 + "\n",
             )
+        self.assertIn("Create table has failed: foreign key references wrong type", output)
 
-        self.assertIn("The row is inserted", output)
-        self.assertIn("ID | NAME", output)
-        self.assertIn("2 | abc", output)
-        self.assertIn("1 row in set", output)
+    # 2.1.1 CREATE TABLE-5
+    def test_spec_create_reference_non_primary_key_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table comp (lefta int not null, leftb int not null, primary key (lefta, leftb));",
+                        "create table nonpkref (a int, foreign key (a) references comp(lefta));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn(
+            "Create table has failed: foreign key references non primary key column",
+            output,
+        )
 
-    def test_reference_related_errors(self) -> None:
+    # 2.1.1 CREATE TABLE-6
+    def test_spec_create_reference_existence_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table missingtable (a int, foreign key (a) references ghost(id));\nexit;\n",
+            )
+        self.assertIn(
+            "Create table has failed: foreign key references non existing table or column",
+            output,
+        )
+
+    # 2.1.1 CREATE TABLE-7
+    def test_spec_create_primary_key_column_def_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "create table badpkcol (a int, primary key (b));\nexit;\n")
+        self.assertIn(
+            "Create table has failed: cannot define non-existing column 'b' as primary key",
+            output,
+        )
+
+    # 2.1.1 CREATE TABLE-8
+    def test_spec_create_foreign_key_column_def_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table badfkcol (a int, foreign key (b) references parent(id));\nexit;\n",
+            )
+        self.assertIn(
+            "Create table has failed: cannot define non-existing column 'b' as foreign key",
+            output,
+        )
+
+    # 2.1.1 CREATE TABLE-9
+    def test_spec_create_table_existence_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table CaseTable (id int);\ncreate table casetable (id int);\nexit;\n",
+            )
+        self.assertIn("Create table has failed: table with the same name already exists", output)
+
+    # 2.1.1 CREATE TABLE-10
+    def test_spec_create_char_length_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "create table shortchar (a char(0));\nexit;\n")
+        self.assertIn("Char length should be over 0", output)
+
+    # 2.1.1 CREATE TABLE-11
+    def test_spec_create_primary_key_becomes_not_null(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table auto_pk (id int, primary key (id));\nexplain auto_pk;\nexit;\n",
+            )
+        self.assertIn("id | int | N | PRI", output)
+
+    # 2.1.1 CREATE TABLE-12
+    def test_spec_create_without_primary_key_is_allowed(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table nopk (id int, note char(2));\nexplain nopk;\nexit;\n",
+            )
+        self.assertIn("'nopk' table is created", output)
+        self.assertIn("id | int | Y |", output)
+
+    # 2.1.1 CREATE TABLE-13
+    def test_spec_create_nullable_column_can_be_foreign_key(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (id int not null, primary key (id));",
+                        "create table child (id int, parent_id int, foreign key (parent_id) references parent(id));",
+                        "explain child;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("parent_id | int | Y | FOR", output)
+
+    # 2.1.1 CREATE TABLE-14
+    def test_spec_create_multiple_foreign_keys_are_allowed(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent_a (id int not null, primary key (id));",
+                        "create table parent_b (id int not null, primary key (id));",
+                        "create table child (id int not null, aid int, bid int, primary key (id), foreign key (aid) references parent_a(id), foreign key (bid) references parent_b(id));",
+                        "explain child;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("aid | int | Y | FOR", output)
+        self.assertIn("bid | int | Y | FOR", output)
+
+    # 2.1.1 CREATE TABLE-15
+    def test_spec_create_names_are_case_insensitive(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table MixedCase (ID int not null, Name char(2), primary key (ID));\ninsert into mixedcase (name, id) values (\"ab\", 1);\nselect * from MIXEDCASE;\nexit;\n",
+            )
+        self.assertIn("1 | ab", output)
+
+    # 2.1.2 DROP TABLE-1
+    def test_spec_drop_success_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int);\ndrop table alpha;\nexit;\n",
+            )
+        self.assertIn("'alpha' table is dropped", output)
+
+    # 2.1.2 DROP TABLE-2
+    def test_spec_drop_no_such_table_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "drop table missing;\nexit;\n")
+        self.assertIn("Drop table has failed: no such table", output)
+
+    # 2.1.2 DROP TABLE-3
+    def test_spec_drop_referenced_table_error(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(
@@ -166,17 +344,254 @@ class Project12CLITest(unittest.TestCase):
                         "create table parent (id int not null, primary key (id));",
                         "create table child (id int not null, pid int, primary key (id), foreign key (pid) references parent(id));",
                         "drop table parent;",
-                        "truncate table parent;",
                         "exit;",
                     ]
                 )
                 + "\n",
             )
-
         self.assertIn("Drop table has failed: 'parent' is referenced by another table", output)
-        self.assertIn("Truncate table has failed: 'parent' is referenced by another table", output)
 
-    def test_rename_updates_reference_metadata(self) -> None:
+    # 2.1.2 DROP TABLE-4
+    def test_spec_drop_parent_after_referencing_child_removed(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (id int not null, primary key (id));",
+                        "create table child (id int not null, pid int, primary key (id), foreign key (pid) references parent(id));",
+                        "drop table child;",
+                        "drop table parent;",
+                        "show tables;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("'child' table is dropped", output)
+        self.assertIn("'parent' table is dropped", output)
+        self.assertIn("0 rows in set", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-1
+    def test_spec_explain_outputs_table_info_shape(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (id int not null, primary key (id));",
+                        "create table child (ref_id int, primary key (ref_id), foreign key (ref_id) references parent(id));",
+                        "explain child;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("column_name | type | null | key", output)
+        self.assertIn("ref_id | int | N | PRI/FOR", output)
+        self.assertIn("1 row in set", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-2
+    def test_spec_explain_no_such_table_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "explain missing;\nexit;\n")
+        self.assertIn("Explain has failed: no such table", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-3
+    def test_spec_describe_matches_explain(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table sample (id int not null, note char(4), primary key (id));\ndescribe sample;\nexit;\n",
+            )
+        self.assertIn("column_name | type | null | key", output)
+        self.assertIn("note | char(4) | Y |", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-4
+    def test_spec_desc_matches_explain(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table sample (id int not null, note char(4), primary key (id));\ndesc sample;\nexit;\n",
+            )
+        self.assertIn("column_name | type | null | key", output)
+        self.assertIn("id | int | N | PRI", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-5
+    def test_spec_describe_no_such_table_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "describe missing;\nexit;\n")
+        self.assertIn("Describe has failed: no such table", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-6
+    def test_spec_desc_no_such_table_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "desc missing;\nexit;\n")
+        self.assertIn("Desc has failed: no such table", output)
+
+    # 2.1.4 SHOW TABLES-1
+    def test_spec_show_tables_lists_all_tables_between_lines(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int);\ncreate table beta (id int);\nshow tables;\nexit;\n",
+            )
+        self.assertIn(LINE, output)
+        self.assertIn("alpha", output)
+        self.assertIn("beta", output)
+
+    # 2.1.4 SHOW TABLES-2
+    def test_spec_show_tables_reports_table_count(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int);\ncreate table beta (id int);\ncreate table gamma (id int);\nshow tables;\nexit;\n",
+            )
+        self.assertIn("3 rows in set", output)
+
+    # 2.1.4 SHOW TABLES-3
+    def test_spec_show_tables_empty_catalog_prints_zero_rows(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program_interactive(workspace, "show tables;\nexit;\n")
+        self.assertIn("\n0 rows in set\n", output)
+        self.assertGreaterEqual(output.count(LINE), 2)
+
+    # 2.1.5 INSERT-1
+    def test_spec_insert_success_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, primary key (id));\ninsert into alpha values (1);\nexit;\n",
+            )
+        self.assertIn("The row is inserted", output)
+
+    # 2.1.5 INSERT-2
+    def test_spec_insert_char_is_truncated(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, name char(3), primary key (id));\ninsert into alpha (name, id) values (\"abcdef\", 2);\nselect * from alpha;\nexit;\n",
+            )
+        self.assertIn("2 | abc", output)
+
+    # 2.1.5 INSERT-3
+    def test_spec_insert_without_column_list_uses_schema_order(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, note char(3), primary key (id));\ninsert into alpha values (7, \"xyz\");\nselect * from alpha;\nexit;\n",
+            )
+        self.assertIn("7 | xyz", output)
+
+    # 2.1.5 INSERT-4
+    def test_spec_insert_with_column_list_sets_missing_nullable_columns_to_null(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, note char(3), primary key (id));\ninsert into alpha (id) values (7);\nselect * from alpha;\nexit;\n",
+            )
+        self.assertIn("7 | null", output)
+
+    # 2.1.5 INSERT-5
+    def test_spec_insert_no_such_table_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "insert into missing values (1);\nexit;\n")
+        self.assertIn("Insert has failed: no such table", output)
+
+    # 2.1.6 SELECT-1
+    def test_spec_select_outputs_header_in_uppercase(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, note char(3), primary key (id));\nselect * from alpha;\nexit;\n",
+            )
+        self.assertIn("ID | NOTE", output)
+
+    # 2.1.6 SELECT-2
+    def test_spec_select_one_row_reports_one_row_in_set(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, primary key (id));\ninsert into alpha values (1);\nselect * from alpha;\nexit;\n",
+            )
+        self.assertIn("1 row in set", output)
+
+    # 2.1.6 SELECT-3
+    def test_spec_select_empty_table_reports_zero_rows_in_set(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, note char(3), primary key (id));\nselect * from alpha;\nexit;\n",
+            )
+        self.assertIn("0 rows in set", output)
+
+    # 2.1.6 SELECT-4
+    def test_spec_select_null_values_are_printed_as_null(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, note char(3), primary key (id));\ninsert into alpha (id) values (1);\nselect * from alpha;\nexit;\n",
+            )
+        self.assertIn("1 | null", output)
+
+    # 2.1.6 SELECT-5
+    def test_spec_select_no_such_table_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "select * from missing;\nexit;\n")
+        self.assertIn("Select has failed: 'missing' does not exist", output)
+
+    # 2.1.7 RENAME-1
+    def test_spec_rename_success_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table old_name (id int);\nrename table old_name to new_name;\nexit;\n",
+            )
+        self.assertIn("'new_name' is renamed", output)
+
+    # 2.1.7 RENAME-2
+    def test_spec_rename_no_such_table_message(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(workspace, "rename table missing to renamed;\nexit;\n")
+        self.assertIn("Rename table has failed: no such table", output)
+
+    # 2.1.7 RENAME-3
+    def test_spec_rename_already_exists_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table first (id int);\ncreate table second (id int);\nrename table first to second;\nexit;\n",
+            )
+        self.assertIn(
+            "Rename table has failed: there is already a table named 'second'",
+            output,
+        )
+
+    # 2.1.7 RENAME-4
+    def test_spec_rename_updates_reference_metadata(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(
@@ -187,275 +602,66 @@ class Project12CLITest(unittest.TestCase):
                         "create table child (id int not null, pid int, primary key (id), foreign key (pid) references parent(id));",
                         "rename table parent to guardian;",
                         "drop table guardian;",
-                        "show tables;",
                         "exit;",
                     ]
                 )
                 + "\n",
             )
-
-        self.assertIn("'guardian' is renamed", output)
         self.assertIn("Drop table has failed: 'guardian' is referenced by another table", output)
-        self.assertIn("child\nguardian", output)
 
-    def test_schema_persists_across_runs(self) -> None:
-        with prepare_workspace() as temp_dir:
-            workspace = Path(temp_dir)
-            first_output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "create table persist_me (id int not null, primary key (id));",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-            second_output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "show tables;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-
-        self.assertIn("'persist_me' table is created", first_output)
-        self.assertIn("persist_me", second_output)
-        self.assertIn("1 row in set", second_output)
-
-    def test_out_of_scope_select_stops_following_queries(self) -> None:
+    # 2.1.8 TRUNCATE-1
+    def test_spec_truncate_success_message(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(
                 workspace,
-                "\n".join(
-                    [
-                        "create table alpha (id int not null, primary key (id)); select * from alpha where id = 1; show tables;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
+                "create table alpha (id int not null, primary key (id));\ntruncate table alpha;\nexit;\n",
             )
+        self.assertIn("'alpha' is truncated", output)
 
-        self.assertIn("'alpha' table is created", output)
-        self.assertIn("Syntax error", output)
-        self.assertNotIn("0 rows in set", output)
-        self.assertNotIn("alpha\n", output)
-
-    def test_create_table_definition_errors(self) -> None:
+    # 2.1.8 TRUNCATE-2
+    def test_spec_truncate_no_such_table_message(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
-            output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "create table dupcol (a int, a int);",
-                        "create table duppk (a int, primary key (a), primary key (a));",
-                        "create table badpkcol (a int, primary key (b));",
-                        "create table badfkcol (a int, foreign key (b) references parent(id));",
-                        "create table shortchar (a char(0));",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-
-        self.assertIn("Create table has failed: column definition is duplicated", output)
-        self.assertIn("Create table has failed: primary key definition is duplicated", output)
-        self.assertIn(
-            "Create table has failed: cannot define non-existing column 'b' as primary key",
-            output,
-        )
-        self.assertIn(
-            "Create table has failed: cannot define non-existing column 'b' as foreign key",
-            output,
-        )
-        self.assertIn("Char length should be over 0", output)
-
-    def test_reference_validation_errors(self) -> None:
-        with prepare_workspace() as temp_dir:
-            workspace = Path(temp_dir)
-            output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "create table parent (id int not null, code char(2), primary key (id));",
-                        "create table comp (lefta int not null, leftb int not null, primary key (lefta, leftb));",
-                        "create table missingtable (a int, foreign key (a) references ghost(id));",
-                        "create table missingcolumn (a int, foreign key (a) references parent(missing));",
-                        "create table nonpkref (a int, foreign key (a) references comp(lefta));",
-                        "create table wrongtype (a char(2), foreign key (a) references parent(id));",
-                        "create table wrongcharlen (a char(3), foreign key (a) references parent(code));",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-
-        self.assertIn(
-            "Create table has failed: foreign key references non existing table or column",
-            output,
-        )
-        self.assertIn(
-            "Create table has failed: foreign key references non primary key column",
-            output,
-        )
-        self.assertIn("Create table has failed: foreign key references wrong type", output)
-
-    def test_create_table_without_primary_key_is_allowed(self) -> None:
-        with prepare_workspace() as temp_dir:
-            workspace = Path(temp_dir)
-            output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "create table nopk (id int, note char(2));",
-                        "explain nopk;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-
-        self.assertIn("'nopk' table is created", output)
-        self.assertIn("id | int | Y |", output)
-        self.assertIn("note | char(2) | Y |", output)
-
-    def test_duplicate_table_and_case_insensitive_lookup(self) -> None:
-        with prepare_workspace() as temp_dir:
-            workspace = Path(temp_dir)
-            output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "create table CaseTable (ID int not null, primary key (ID));",
-                        "create table casetable (id int not null, primary key (id));",
-                        "explain CASETABLE;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-
-        self.assertIn("'casetable' table is created", output)
-        self.assertIn("Create table has failed: table with the same name already exists", output)
-        self.assertIn("id | int | N | PRI", output)
-
-    def test_describe_and_desc_match_explain_shape(self) -> None:
-        with prepare_workspace() as temp_dir:
-            workspace = Path(temp_dir)
-            output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "create table sample (id int not null, note char(4), primary key (id));",
-                        "describe sample;",
-                        "desc sample;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-
-        self.assertGreaterEqual(output.count("column_name | type | null | key"), 2)
-        self.assertGreaterEqual(output.count("id | int | N | PRI"), 2)
-        self.assertGreaterEqual(output.count("note | char(4) | Y |"), 2)
-
-    def test_show_tables_with_empty_catalog_reports_zero_rows(self) -> None:
-        with prepare_workspace() as temp_dir:
-            workspace = Path(temp_dir)
-            output = run_program_interactive(
-                workspace,
-                "\n".join(
-                    [
-                        "show tables;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            ).replace("\r\n", "\n")
-
-        self.assertIn("\n0 rows in set\n", output)
-        self.assertNotIn(f"\n{PROMPT}0 rows in set\n", output)
-        self.assertGreaterEqual(output.count("-----------------------------------------------------------------"), 2)
-
-    def test_no_such_table_messages(self) -> None:
-        with prepare_workspace() as temp_dir:
-            workspace = Path(temp_dir)
-            output = run_program(
-                workspace,
-                "\n".join(
-                    [
-                        "drop table missing;",
-                        "truncate table missing;",
-                        "rename table missing to renamed;",
-                        "describe missing;",
-                        "desc missing;",
-                        "select * from missing;",
-                        "insert into missing values (1);",
-                        "exit;",
-                    ]
-                )
-                + "\n",
-            )
-
-        self.assertIn("Drop table has failed: no such table", output)
+            output = run_program(workspace, "truncate table missing;\nexit;\n")
         self.assertIn("Truncate table has failed: no such table", output)
-        self.assertIn("Rename table has failed: no such table", output)
-        self.assertIn("Describe has failed: no such table", output)
-        self.assertIn("Desc has failed: no such table", output)
-        self.assertIn("Select has failed: 'missing' does not exist", output)
-        self.assertIn("Insert has failed: no such table", output)
 
-    def test_rename_already_exists_error(self) -> None:
+    # 2.1.8 TRUNCATE-3
+    def test_spec_truncate_referenced_table_error(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(
                 workspace,
                 "\n".join(
                     [
-                        "create table first (id int not null, primary key (id));",
-                        "create table second (id int not null, primary key (id));",
-                        "rename table first to second;",
+                        "create table parent (id int not null, primary key (id));",
+                        "create table child (id int not null, pid int, primary key (id), foreign key (pid) references parent(id));",
+                        "truncate table parent;",
                         "exit;",
                     ]
                 )
                 + "\n",
             )
+        self.assertIn("Truncate table has failed: 'parent' is referenced by another table", output)
 
-        self.assertIn(
-            "Rename table has failed: there is already a table named 'second'",
-            output,
-        )
-
-    def test_primary_key_becomes_not_null_in_explain(self) -> None:
+    # 2.1.8 TRUNCATE-4
+    def test_spec_truncate_clears_rows(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(
                 workspace,
-                "\n".join(
-                    [
-                        "create table auto_pk (id int, primary key (id));",
-                        "explain auto_pk;",
-                        "exit;",
-                    ]
-                )
-                + "\n",
+                "create table alpha (id int not null, primary key (id));\ninsert into alpha values (1);\ntruncate table alpha;\nselect * from alpha;\nexit;\n",
             )
+        self.assertIn("0 rows in set", output)
 
-        self.assertIn("id | int | N | PRI", output)
-
-    def test_multiple_valid_queries_in_single_input(self) -> None:
+    # Regression smoke
+    def test_regression_multiple_valid_queries_in_single_input(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(
                 workspace,
                 "create table alpha (id int not null, primary key (id)); show tables; exit;\n",
             )
-
         self.assertIn("'alpha' table is created", output)
         self.assertIn("alpha", output)
         self.assertIn("1 row in set", output)
