@@ -17,8 +17,8 @@ from lark import Lark, ParseTree, Token, Tree, UnexpectedInput
 
 PROMPT = "DB_2018-15042> "
 LARK_FILE_PATH = Path("./grammar.lark")
-DB_PATH = Path("./db")
-MAP_SIZE = 8 * 1024 * 1024
+DB_FILENAME = "myDB.mdb"
+MAP_SIZE = 10 ** 9
 LINE_WIDTH = 65
 
 
@@ -117,9 +117,13 @@ def init_parser() -> Lark:
     return Lark(grammar, start="command", parser="lalr")
 
 
+def get_db_path() -> Path:
+    return Path(__file__).resolve().parent / DB_FILENAME
+
+
 def open_env() -> lmdb.Environment:
-    DB_PATH.mkdir(exist_ok=True)
-    return lmdb.open(str(DB_PATH), map_size=MAP_SIZE, max_dbs=1, subdir=True, lock=True)
+    db_path = get_db_path()
+    return lmdb.open(str(db_path), map_size=MAP_SIZE, create=True)
 
 
 def encode_key(key: str) -> bytes:
