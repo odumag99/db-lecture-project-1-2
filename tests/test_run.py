@@ -174,6 +174,23 @@ class Project12CLITest(unittest.TestCase):
             )
         self.assertIn("Create table has failed: foreign key references wrong type", output)
 
+    # 2.1.1 CREATE TABLE-4b
+    def test_spec_create_char_length_mismatch_also_counts_as_reference_type_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (code char(2) not null, primary key (code));",
+                        "create table wrongcharlen (a char(3), foreign key (a) references parent(code));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("Create table has failed: foreign key references wrong type", output)
+
     # 2.1.1 CREATE TABLE-5
     def test_spec_create_reference_non_primary_key_error(self) -> None:
         with prepare_workspace() as temp_dir:
