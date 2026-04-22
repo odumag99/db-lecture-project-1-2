@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import os
+import pty
 import shutil
 import subprocess
+import time
 import tempfile
 import unittest
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PYTHON_BIN = PROJECT_ROOT / ".venv" / "bin" / "python"
+RUN_PYTHON = ["uv", "run", "python"]
 PROMPT = "DB_2018-15042> "
 
 
@@ -20,20 +23,64 @@ def prepare_workspace() -> tempfile.TemporaryDirectory[str]:
     return temp_dir
 
 
-def run_program(workspace: Path, sql: str) -> str:
+def run_program_raw(workspace: Path, sql: str) -> str:
     result = subprocess.run(
-        [str(PYTHON_BIN), "run.py"],
+        [*RUN_PYTHON, "run.py"],
         input=sql,
         text=True,
         capture_output=True,
         cwd=workspace,
         check=True,
     )
-    return result.stdout.replace(PROMPT, "")
+    return result.stdout
+
+
+def run_program(workspace: Path, sql: str) -> str:
+    return run_program_raw(workspace, sql).replace(PROMPT, "")
+
+
+def run_program_interactive(workspace: Path, sql: str) -> str:
+    master_fd, slave_fd = pty.openpty()
+    process = subprocess.Popen(
+        [*RUN_PYTHON, "run.py"],
+        stdin=slave_fd,
+        stdout=slave_fd,
+        stderr=slave_fd,
+        cwd=workspace,
+        close_fds=True,
+    )
+    os.close(slave_fd)
+
+    output = bytearray()
+
+    try:
+        os.write(master_fd, sql.encode())
+        while True:
+            try:
+                chunk = os.read(master_fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output.extend(chunk)
+            if process.poll() is not None:
+                time.sleep(0.05)
+    finally:
+        os.close(master_fd)
+        process.wait(timeout=5)
+
+    return output.decode(errors="replace")
 
 
 class Project12CLITest(unittest.TestCase):
     maxDiff = None
+
+    def assert_prompt_message(self, output: str, message: str) -> None:
+        self.assertIn(f"{PROMPT}{message}", output)
+
+    def assert_unprompted_line(self, output: str, line: str) -> None:
+        self.assertIn(line, output)
+        self.assertNotIn(f"{PROMPT}{line}", output)
 
     def test_create_show_explain(self) -> None:
         with prepare_workspace() as temp_dir:
@@ -58,6 +105,35 @@ class Project12CLITest(unittest.TestCase):
         self.assertIn("column_name | type | null | key", output)
         self.assertIn("account_number | int | N | PRI", output)
         self.assertIn("branch_name | char(15) | Y | FOR", output)
+
+    def test_prompt_and_result_block_transcript_matches_spec(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program_interactive(
+                workspace,
+                "\n".join(
+                    [
+                        "create table alpha (id int, note char(4));",
+                        'insert into alpha (id) values (1);',
+                        "show tables;",
+                        "explain alpha;",
+                        "select * from alpha;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            ).replace("\r\n", "\n")
+
+        self.assert_prompt_message(output, "'alpha' table is created")
+        self.assert_prompt_message(output, "The row is inserted")
+        self.assert_unprompted_line(output, "alpha")
+        self.assert_unprompted_line(output, "column_name | type | null | key")
+        self.assert_unprompted_line(output, "id | int | Y |")
+        self.assert_unprompted_line(output, "note | char(4) | Y |")
+        self.assert_unprompted_line(output, "ID | NOTE")
+        self.assert_unprompted_line(output, "1 | null")
+        self.assertIn("\n1 row in set\n", output)
+        self.assertNotIn(f"\n{PROMPT}1 row in set\n", output)
 
     def test_insert_select_and_char_truncation(self) -> None:
         with prepare_workspace() as temp_dir:
@@ -229,6 +305,25 @@ class Project12CLITest(unittest.TestCase):
         )
         self.assertIn("Create table has failed: foreign key references wrong type", output)
 
+    def test_create_table_without_primary_key_is_allowed(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table nopk (id int, note char(2));",
+                        "explain nopk;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertIn("'nopk' table is created", output)
+        self.assertIn("id | int | Y |", output)
+        self.assertIn("note | char(2) | Y |", output)
+
     def test_duplicate_table_and_case_insensitive_lookup(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
@@ -268,6 +363,24 @@ class Project12CLITest(unittest.TestCase):
         self.assertGreaterEqual(output.count("column_name | type | null | key"), 2)
         self.assertGreaterEqual(output.count("id | int | N | PRI"), 2)
         self.assertGreaterEqual(output.count("note | char(4) | Y |"), 2)
+
+    def test_show_tables_with_empty_catalog_reports_zero_rows(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program_interactive(
+                workspace,
+                "\n".join(
+                    [
+                        "show tables;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            ).replace("\r\n", "\n")
+
+        self.assertIn("\n0 rows in set\n", output)
+        self.assertNotIn(f"\n{PROMPT}0 rows in set\n", output)
+        self.assertGreaterEqual(output.count("-----------------------------------------------------------------"), 2)
 
     def test_no_such_table_messages(self) -> None:
         with prepare_workspace() as temp_dir:
