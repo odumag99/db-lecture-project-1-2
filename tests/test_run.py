@@ -191,6 +191,23 @@ class Project12CLITest(unittest.TestCase):
             )
         self.assertIn("Create table has failed: foreign key references wrong type", output)
 
+    # 2.1.1 CREATE TABLE-4c
+    def test_spec_create_composite_foreign_key_column_count_mismatch_counts_as_reference_type_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (a int not null, b int not null, primary key (a, b));",
+                        "create table child (id int not null, fa int, primary key (id), foreign key (fa) references parent(a, b));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("Create table has failed: foreign key references wrong type", output)
+
     # 2.1.1 CREATE TABLE-5
     def test_spec_create_reference_non_primary_key_error(self) -> None:
         with prepare_workspace() as temp_dir:
@@ -265,6 +282,26 @@ class Project12CLITest(unittest.TestCase):
             )
         self.assertIn("Create table has failed: foreign key references wrong type", output)
 
+    # 2.1.1 CREATE TABLE-5e
+    def test_spec_create_composite_primary_key_reference_with_wrong_order_fails_as_non_primary_key_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (a int not null, b int not null, primary key (a, b));",
+                        "create table child (id int not null, fa int, fb int, primary key (id), foreign key (fa, fb) references parent(b, a));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn(
+            "Create table has failed: foreign key references non primary key column",
+            output,
+        )
+
     # 2.1.1 CREATE TABLE-6
     def test_spec_create_reference_existence_error(self) -> None:
         with prepare_workspace() as temp_dir:
@@ -272,6 +309,26 @@ class Project12CLITest(unittest.TestCase):
             output = run_program(
                 workspace,
                 "create table missingtable (a int, foreign key (a) references ghost(id));\nexit;\n",
+            )
+        self.assertIn(
+            "Create table has failed: foreign key references non existing table or column",
+            output,
+        )
+
+    # 2.1.1 CREATE TABLE-6b
+    def test_spec_create_reference_existing_table_but_missing_column_is_existence_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (id int not null, primary key (id));",
+                        "create table child (pid int, foreign key (pid) references parent(missing));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
             )
         self.assertIn(
             "Create table has failed: foreign key references non existing table or column",
@@ -376,6 +433,26 @@ class Project12CLITest(unittest.TestCase):
             )
         self.assertIn("aid | int | Y | FOR", output)
         self.assertIn("bid | int | Y | FOR", output)
+
+    # 2.1.1 CREATE TABLE-14b
+    def test_spec_create_multiple_foreign_keys_fails_when_one_foreign_key_is_invalid(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent_a (id int not null, primary key (id));",
+                        "create table parent_b (code char(2) not null, primary key (code));",
+                        "create table child (id int not null, aid int, bcode int, primary key (id), foreign key (aid) references parent_a(id), foreign key (bcode) references parent_b(code));",
+                        "show tables;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("Create table has failed: foreign key references wrong type", output)
+        self.assertNotIn("child\n", output)
 
     # 2.1.1 CREATE TABLE-15
     def test_spec_create_names_are_case_insensitive(self) -> None:
