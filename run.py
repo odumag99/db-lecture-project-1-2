@@ -113,6 +113,7 @@ class TruncateReferencedTableError(DBError):
 
 
 def init_parser() -> Lark:
+    # grammar.lark를 읽어서 parser를 만든다.
     grammar = LARK_FILE_PATH.read_text(encoding="utf-8")
     return Lark(grammar, start="command", parser="lalr")
 
@@ -212,6 +213,7 @@ def print_prompt_message(message: str) -> None:
 
 
 def split_queries(buffer: str) -> list[str]:
+    # 세미콜론 기준으로 query를 분리한다.
     return [query.strip() for query in buffer.split(";") if query.strip()]
 
 
@@ -779,13 +781,17 @@ def execute_statement(database: Database, tree: Tree) -> None:
 
 
 def process_input(parser: Lark, database: Database, text: str) -> bool:
+    """입력 전체를 처리한다. exit가 나오면 True를 반환한다."""
+
+    # query sequence가 들어올 수 있으므로 query를 하나씩 순서대로 처리한다.
     for query in split_queries(text):
         query_text = query if query.endswith(";") else query + ";"
         try:
-            parsed = parser.parse(query_text)
-            if any(isinstance(child, Token) and child.type == "EXIT" for child in parsed.children):
+            # EXIT인 경우 True를 반환하고, 그 외의 경우에는 execute_statement에서 동작하도록 Tree를 넘긴다.
+            tree = parser.parse(query_text)
+            if any(isinstance(child, Token) and child.type == "EXIT" for child in tree.children):
                 return True
-            statement_tree = get_statement_tree(parsed)
+            statement_tree = get_statement_tree(tree)
             execute_statement(database, statement_tree)
         except UnexpectedInput:
             print_prompt_message("Syntax error")
@@ -810,7 +816,8 @@ def main() -> None:
             while not buffer.strip().endswith(";"):
                 next_line = input()
                 buffer += " " + next_line
-            if process_input(parser, database, buffer):
+            is_exit = process_input(parser, database, buffer)
+            if is_exit:
                 break
     finally:
         env.close()
