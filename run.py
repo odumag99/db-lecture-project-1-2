@@ -293,7 +293,7 @@ def schema_from_dict(data: dict[str, Any]) -> TableSchema:
     )
 
 
-class Catalog:
+class Database:
     def __init__(self, env: lmdb.Environment) -> None:
         self.env = env
 
@@ -504,13 +504,13 @@ def apply_primary_key_nullability(schema: TableSchema) -> None:
             column.nullable = False
 
 
-def validate_references(catalog: Catalog, schema: TableSchema) -> None:
+def validate_references(database: Database, schema: TableSchema) -> None:
     column_map = {column.name: column for column in schema.columns}
     for fk in schema.foreign_keys:
         if len(fk.columns) != len(fk.ref_columns):
             raise ReferenceTypeError()
 
-        ref_schema = catalog.get_schema(fk.ref_table)
+        ref_schema = database.get_schema(fk.ref_table)
         if ref_schema is None:
             raise ReferenceExistenceError()
 
@@ -532,10 +532,10 @@ def validate_references(catalog: Catalog, schema: TableSchema) -> None:
                 raise ReferenceTypeError()
 
 
-def get_referencing_tables(catalog: Catalog, table_name: str) -> list[str]:
+def get_referencing_tables(database: Database, table_name: str) -> list[str]:
     referencing_tables: list[str] = []
-    for name in catalog.list_table_names():
-        schema = catalog.get_schema(name)
+    for name in database.list_table_names():
+        schema = database.get_schema(name)
         if schema is None:
             continue
         for fk in schema.foreign_keys:
@@ -687,29 +687,29 @@ def print_select(schema: TableSchema, rows: list[dict[str, Any]]) -> None:
     print(format_rows_in_set(len(rows)))
 
 
-def execute_statement(catalog: Catalog, tree: Tree) -> None:
+def execute_statement(database: Database, tree: Tree) -> None:
     if tree.data == "create_table_query":
         schema = extract_create_schema(tree)
-        if catalog.table_exists(schema.name):
+        if database.table_exists(schema.name):
             raise TableExistenceError()
-        validate_references(catalog, schema)
-        catalog.put_schema(schema)
+        validate_references(database, schema)
+        database.put_schema(schema)
         print_prompt_message(f"'{schema.name}' table is created")
         return
 
     if tree.data == "drop_table_query":
         table_name = get_table_name(tree)
-        if not catalog.table_exists(table_name):
+        if not database.table_exists(table_name):
             raise NoSuchTableError("Drop table")
-        if get_referencing_tables(catalog, table_name):
+        if get_referencing_tables(database, table_name):
             raise DropReferencedTableError(table_name)
-        catalog.delete_table(table_name)
+        database.delete_table(table_name)
         print_prompt_message(f"'{table_name}' table is dropped")
         return
 
     if tree.data in {"explain_query", "describe_query", "desc_query"}:
         table_name = get_table_name(tree)
-        schema = catalog.get_schema(table_name)
+        schema = database.get_schema(table_name)
         if schema is None:
             command_name = {
                 "explain_query": "Explain",
@@ -721,7 +721,7 @@ def execute_statement(catalog: Catalog, tree: Tree) -> None:
         return
 
     if tree.data == "show_tables_query":
-        print_show_tables(catalog.list_table_names())
+        print_show_tables(database.list_table_names())
         return
 
     if tree.data == "rename_table_query":
@@ -734,27 +734,27 @@ def execute_statement(catalog: Catalog, tree: Tree) -> None:
             for token in item.scan_values(lambda node: isinstance(node, Token) and node.type == "IDENTIFIER")
         ]
         old_name, new_name = names
-        if not catalog.table_exists(old_name):
+        if not database.table_exists(old_name):
             raise NoSuchTableError("Rename table")
-        if catalog.table_exists(new_name):
+        if database.table_exists(new_name):
             raise RenameAlreadyExistError(new_name)
-        catalog.rename_table(old_name, new_name)
+        database.rename_table(old_name, new_name)
         print_prompt_message(f"'{new_name}' is renamed")
         return
 
     if tree.data == "truncate_table_query":
         table_name = get_table_name(tree)
-        if not catalog.table_exists(table_name):
+        if not database.table_exists(table_name):
             raise NoSuchTableError("Truncate table")
-        if get_referencing_tables(catalog, table_name):
+        if get_referencing_tables(database, table_name):
             raise TruncateReferencedTableError(table_name)
-        catalog.truncate_table(table_name)
+        database.truncate_table(table_name)
         print_prompt_message(f"'{table_name}' is truncated")
         return
 
     if tree.data == "insert_query":
         table_name, column_list, value_tokens = extract_insert_payload(tree)
-        schema = catalog.get_schema(table_name)
+        schema = database.get_schema(table_name)
         if schema is None:
             raise NoSuchTableError("Insert")
         if column_list is not None:
@@ -763,22 +763,22 @@ def execute_statement(catalog: Catalog, tree: Tree) -> None:
                 if column_name not in known_columns:
                     raise ValueError("Unknown insert column")
         row = build_row(schema, column_list, value_tokens)
-        catalog.insert_row(table_name, row)
+        database.insert_row(table_name, row)
         print_prompt_message("The row is inserted")
         return
 
     if tree.data == "select_query":
         table_name = extract_select_table_name(tree)
-        schema = catalog.get_schema(table_name)
+        schema = database.get_schema(table_name)
         if schema is None:
             raise SelectTableExistenceError(table_name)
-        print_select(schema, catalog.get_rows(table_name))
+        print_select(schema, database.get_rows(table_name))
         return
 
     raise ValueError(f"Unsupported statement type: {tree.data}")
 
 
-def process_input(parser: Lark, catalog: Catalog, text: str) -> bool:
+def process_input(parser: Lark, database: Database, text: str) -> bool:
     for query in split_queries(text):
         query_text = query if query.endswith(";") else query + ";"
         try:
@@ -786,7 +786,7 @@ def process_input(parser: Lark, catalog: Catalog, text: str) -> bool:
             if any(isinstance(child, Token) and child.type == "EXIT" for child in parsed.children):
                 return True
             statement_tree = get_statement_tree(parsed)
-            execute_statement(catalog, statement_tree)
+            execute_statement(database, statement_tree)
         except UnexpectedInput:
             print_prompt_message("Syntax error")
             return False
@@ -801,7 +801,7 @@ def process_input(parser: Lark, catalog: Catalog, text: str) -> bool:
 def main() -> None:
     parser = init_parser()
     env = open_env()
-    catalog = Catalog(env)
+    database = Database(env)
 
     try:
         while True:
@@ -810,7 +810,7 @@ def main() -> None:
             while not buffer.strip().endswith(";"):
                 next_line = input()
                 buffer += " " + next_line
-            if process_input(parser, catalog, buffer):
+            if process_input(parser, database, buffer):
                 break
     finally:
         env.close()
