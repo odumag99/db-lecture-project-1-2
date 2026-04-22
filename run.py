@@ -832,7 +832,7 @@ def process_input(parser: Lark, database: Database, text: str) -> bool:
     for query in split_queries(text):
         query_text = query if query.endswith(";") else query + ";"
         try:
-            # EXIT인 경우 True를 반환하고, 그 외의 경우에는 execute_statement에서 동작하도록 Tree를 넘긴다.
+            # EXIT인 경우 True를 반환하고, 그 외의 경우에는 execute_statement에서 동작하도록 Query Tree를 넘긴다.
             tree = parser.parse(query_text)
             if any(isinstance(child, Token) and child.type == "EXIT" for child in tree.children):
                 return True
@@ -858,10 +858,13 @@ def main() -> None:
     try:
         while True:
             first_line = input(PROMPT)
+
+            # 입력의 끝이 세미콜론이 될 때까지 계속 받아서 여러 줄 입력도 처리
             buffer = first_line
             while not buffer.strip().endswith(";"):
                 next_line = input()
                 buffer += " " + next_line
+                
             is_exit = process_input(parser, database, buffer)
             if is_exit:
                 break
