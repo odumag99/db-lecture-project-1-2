@@ -711,7 +711,7 @@ def build_row(schema: TableSchema, column_names: list[str] | None, value_tokens:
     return row
 
 
-def extract_select_table_name(tree: Tree) -> str:
+def validate_and_extract_select_table_name(tree: Tree) -> str:
     extra_query_parts = [
         child
         for child in tree.children
@@ -866,7 +866,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         return
 
     if tree.data == "select_query":
-        table_name = extract_select_table_name(tree)
+        table_name = validate_and_extract_select_table_name(tree)
         schema = database.get_schema(table_name)
         if schema is None:
             raise SelectTableExistenceError(table_name)
