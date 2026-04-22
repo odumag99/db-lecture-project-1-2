@@ -637,6 +637,16 @@ class Project12CLITest(unittest.TestCase):
         self.assertIn("3 rows in set", output)
 
     # 2.1.4 SHOW TABLES-3
+    def test_spec_show_tables_single_table_reports_one_row_in_set(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int);\nshow tables;\nexit;\n",
+            )
+        self.assertIn("1 row in set", output)
+
+    # 2.1.4 SHOW TABLES-4
     def test_spec_show_tables_empty_catalog_prints_zero_rows(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
@@ -722,6 +732,26 @@ class Project12CLITest(unittest.TestCase):
         self.assertIn("0 rows in set", output)
 
     # 2.1.6 SELECT-4
+    def test_spec_select_multiple_rows_reports_many_rows_in_set(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table alpha (id int not null, primary key (id));",
+                        "insert into alpha values (1);",
+                        "insert into alpha values (2);",
+                        "insert into alpha values (3);",
+                        "select * from alpha;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("3 rows in set", output)
+
+    # 2.1.6 SELECT-5
     def test_spec_select_null_values_are_printed_as_null(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
@@ -731,7 +761,7 @@ class Project12CLITest(unittest.TestCase):
             )
         self.assertIn("1 | null", output)
 
-    # 2.1.6 SELECT-5
+    # 2.1.6 SELECT-6
     def test_spec_select_no_such_table_message(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
