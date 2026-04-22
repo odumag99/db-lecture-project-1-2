@@ -211,6 +211,60 @@ class Project12CLITest(unittest.TestCase):
             output,
         )
 
+    # 2.1.1 CREATE TABLE-5b
+    def test_spec_create_composite_primary_key_reference_succeeds_when_all_key_columns_match(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (a int not null, b int not null, primary key (a, b));",
+                        "create table child (id int not null, fa int, fb int, primary key (id), foreign key (fa, fb) references parent(a, b));",
+                        "explain child;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("'child' table is created", output)
+        self.assertIn("fa | int | Y | FOR", output)
+        self.assertIn("fb | int | Y | FOR", output)
+
+    # 2.1.1 CREATE TABLE-5c
+    def test_spec_create_composite_primary_key_reference_fails_when_one_column_type_differs(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (a int not null, b int not null, primary key (a, b));",
+                        "create table child (id int not null, fa int, fb char(2), primary key (id), foreign key (fa, fb) references parent(a, b));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("Create table has failed: foreign key references wrong type", output)
+
+    # 2.1.1 CREATE TABLE-5d
+    def test_spec_create_composite_char_primary_key_reference_fails_when_char_length_differs(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (a char(2) not null, b char(3) not null, primary key (a, b));",
+                        "create table child (id int not null, fa char(2), fb char(4), primary key (id), foreign key (fa, fb) references parent(a, b));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+        self.assertIn("Create table has failed: foreign key references wrong type", output)
+
     # 2.1.1 CREATE TABLE-6
     def test_spec_create_reference_existence_error(self) -> None:
         with prepare_workspace() as temp_dir:
@@ -429,6 +483,26 @@ class Project12CLITest(unittest.TestCase):
         self.assertIn("note | char(4) | Y |", output)
 
     # 2.1.3 EXPLAIN/DESCRIBE/DESC-4
+    def test_spec_explain_reports_number_of_columns_as_row_count(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table sample (id int not null, note char(4), code char(2), primary key (id));\nexplain sample;\nexit;\n",
+            )
+        self.assertIn("3 rows in set", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-5
+    def test_spec_describe_reports_number_of_columns_as_row_count(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table sample (id int not null, note char(4), code char(2), primary key (id));\ndescribe sample;\nexit;\n",
+            )
+        self.assertIn("3 rows in set", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-6
     def test_spec_desc_matches_explain(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
@@ -439,14 +513,24 @@ class Project12CLITest(unittest.TestCase):
         self.assertIn("column_name | type | null | key", output)
         self.assertIn("id | int | N | PRI", output)
 
-    # 2.1.3 EXPLAIN/DESCRIBE/DESC-5
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-7
+    def test_spec_desc_reports_number_of_columns_as_row_count(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table sample (id int not null, note char(4), code char(2), primary key (id));\ndesc sample;\nexit;\n",
+            )
+        self.assertIn("3 rows in set", output)
+
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-8
     def test_spec_describe_no_such_table_message(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
             output = run_program(workspace, "describe missing;\nexit;\n")
         self.assertIn("Describe has failed: no such table", output)
 
-    # 2.1.3 EXPLAIN/DESCRIBE/DESC-6
+    # 2.1.3 EXPLAIN/DESCRIBE/DESC-9
     def test_spec_desc_no_such_table_message(self) -> None:
         with prepare_workspace() as temp_dir:
             workspace = Path(temp_dir)
