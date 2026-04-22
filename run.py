@@ -123,7 +123,7 @@ def get_db_path() -> Path:
 
 def open_env() -> lmdb.Environment:
     db_path = get_db_path()
-    return lmdb.open(str(db_path), map_size=MAP_SIZE, create=True)
+    return lmdb.open(str(db_path), map_size=MAP_SIZE, subdir=False, create=True)
 
 
 def encode_key(key: str) -> bytes:
