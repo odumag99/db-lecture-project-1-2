@@ -474,6 +474,28 @@ class Project12CLITest(unittest.TestCase):
             )
         self.assert_table_line(output, "1 | ab")
 
+    # 2.1.1 CREATE TABLE-16
+    def test_spec_create_table_name_cannot_be_reserved_keyword(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table select (id int);\nshow tables;\nexit;\n",
+            )
+        self.assertIn("Syntax error", output)
+        self.assertIn("0 rows in set", output)
+
+    # 2.1.1 CREATE TABLE-17
+    def test_spec_create_column_name_cannot_be_reserved_keyword(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (where int);\nshow tables;\nexit;\n",
+            )
+        self.assertIn("Syntax error", output)
+        self.assertIn("0 rows in set", output)
+
     # 2.1.2 DROP TABLE-1
     def test_spec_drop_success_message(self) -> None:
         with prepare_workspace() as temp_dir:

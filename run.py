@@ -20,6 +20,44 @@ LARK_FILE_PATH = Path("./grammar.lark")
 DB_FILENAME = "myDB.mdb"
 MAP_SIZE = 10 ** 9
 LINE_WIDTH = 65
+RESERVED_KEYWORDS = {
+    "and",
+    "as",
+    "char",
+    "create",
+    "date",
+    "delete",
+    "desc",
+    "describe",
+    "drop",
+    "exit",
+    "explain",
+    "foreign",
+    "from",
+    "insert",
+    "int",
+    "into",
+    "is",
+    "key",
+    "limit",
+    "not",
+    "null",
+    "offset",
+    "or",
+    "primary",
+    "references",
+    "rename",
+    "select",
+    "set",
+    "show",
+    "table",
+    "tables",
+    "to",
+    "truncate",
+    "update",
+    "values",
+    "where",
+}
 
 
 @dataclass
@@ -161,6 +199,13 @@ def normalize_identifier(name: str) -> str:
     return name.lower()
 
 
+def validate_identifier(name: str) -> str:
+    normalized = normalize_identifier(name)
+    if normalized in RESERVED_KEYWORDS:
+        raise ValueError("Reserved keyword cannot be used as identifier")
+    return normalized
+
+
 def strip_quotes(raw: str) -> str:
     return raw[1:-1]
 
@@ -248,7 +293,7 @@ def get_identifier_from_tree(tree: Tree) -> str:
     token = find_first_token(tree, "IDENTIFIER")
     if token is None:
         raise ValueError("Missing identifier")
-    return normalize_identifier(token.value)
+    return validate_identifier(token.value)
 
 
 def get_table_name(tree: Tree) -> str:
@@ -262,7 +307,7 @@ def get_column_names(list_tree: Tree) -> list[str]:
             token = find_first_token(subtree, "IDENTIFIER")
             if token is None:
                 raise ValueError("Missing column identifier")
-            names.append(normalize_identifier(token.value))
+            names.append(validate_identifier(token.value))
     return names
 
 
