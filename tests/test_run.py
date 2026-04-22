@@ -169,6 +169,184 @@ class Project12CLITest(unittest.TestCase):
         self.assertNotIn("0 rows in set", output)
         self.assertNotIn("alpha\n", output)
 
+    def test_create_table_definition_errors(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table dupcol (a int, a int);",
+                        "create table duppk (a int, primary key (a), primary key (a));",
+                        "create table badpkcol (a int, primary key (b));",
+                        "create table badfkcol (a int, foreign key (b) references parent(id));",
+                        "create table shortchar (a char(0));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertIn("Create table has failed: column definition is duplicated", output)
+        self.assertIn("Create table has failed: primary key definition is duplicated", output)
+        self.assertIn(
+            "Create table has failed: cannot define non-existing column 'b' as primary key",
+            output,
+        )
+        self.assertIn(
+            "Create table has failed: cannot define non-existing column 'b' as foreign key",
+            output,
+        )
+        self.assertIn("Char length should be over 0", output)
+
+    def test_reference_validation_errors(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table parent (id int not null, code char(2), primary key (id));",
+                        "create table comp (lefta int not null, leftb int not null, primary key (lefta, leftb));",
+                        "create table missingtable (a int, foreign key (a) references ghost(id));",
+                        "create table missingcolumn (a int, foreign key (a) references parent(missing));",
+                        "create table nonpkref (a int, foreign key (a) references comp(lefta));",
+                        "create table wrongtype (a char(2), foreign key (a) references parent(id));",
+                        "create table wrongcharlen (a char(3), foreign key (a) references parent(code));",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertIn(
+            "Create table has failed: foreign key references non existing table or column",
+            output,
+        )
+        self.assertIn(
+            "Create table has failed: foreign key references non primary key column",
+            output,
+        )
+        self.assertIn("Create table has failed: foreign key references wrong type", output)
+
+    def test_duplicate_table_and_case_insensitive_lookup(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table CaseTable (ID int not null, primary key (ID));",
+                        "create table casetable (id int not null, primary key (id));",
+                        "explain CASETABLE;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertIn("'casetable' table is created", output)
+        self.assertIn("Create table has failed: table with the same name already exists", output)
+        self.assertIn("id | int | N | PRI", output)
+
+    def test_describe_and_desc_match_explain_shape(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table sample (id int not null, note char(4), primary key (id));",
+                        "describe sample;",
+                        "desc sample;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertGreaterEqual(output.count("column_name | type | null | key"), 2)
+        self.assertGreaterEqual(output.count("id | int | N | PRI"), 2)
+        self.assertGreaterEqual(output.count("note | char(4) | Y |"), 2)
+
+    def test_no_such_table_messages(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "drop table missing;",
+                        "truncate table missing;",
+                        "rename table missing to renamed;",
+                        "describe missing;",
+                        "desc missing;",
+                        "select * from missing;",
+                        "insert into missing values (1);",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertIn("Drop table has failed: no such table", output)
+        self.assertIn("Truncate table has failed: no such table", output)
+        self.assertIn("Rename table has failed: no such table", output)
+        self.assertIn("Describe has failed: no such table", output)
+        self.assertIn("Desc has failed: no such table", output)
+        self.assertIn("Select has failed: 'missing' does not exist", output)
+        self.assertIn("Insert has failed: no such table", output)
+
+    def test_rename_already_exists_error(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table first (id int not null, primary key (id));",
+                        "create table second (id int not null, primary key (id));",
+                        "rename table first to second;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertIn(
+            "Rename table has failed: there is already a table named 'second'",
+            output,
+        )
+
+    def test_primary_key_becomes_not_null_in_explain(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "\n".join(
+                    [
+                        "create table auto_pk (id int, primary key (id));",
+                        "explain auto_pk;",
+                        "exit;",
+                    ]
+                )
+                + "\n",
+            )
+
+        self.assertIn("id | int | N | PRI", output)
+
+    def test_multiple_valid_queries_in_single_input(self) -> None:
+        with prepare_workspace() as temp_dir:
+            workspace = Path(temp_dir)
+            output = run_program(
+                workspace,
+                "create table alpha (id int not null, primary key (id)); show tables; exit;\n",
+            )
+
+        self.assertIn("'alpha' table is created", output)
+        self.assertIn("alpha", output)
+        self.assertIn("1 row in set", output)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
