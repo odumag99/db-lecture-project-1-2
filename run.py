@@ -790,6 +790,7 @@ def process_input(parser: Lark, catalog: Catalog, text: str) -> bool:
             print_prompt_message(format_message(error))
         except Exception:
             print_prompt_message("Syntax error")
+            return False
     return False
 
 
