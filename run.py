@@ -262,7 +262,7 @@ def split_queries(buffer: str) -> list[str]:
     return [query.strip() for query in buffer.split(";") if query.strip()]
 
 
-def get_statement_tree(tree: ParseTree) -> Tree:
+def get_query_tree(tree: ParseTree) -> Tree:
     for subtree in tree.iter_subtrees_topdown():
         if subtree.data == "query":
             child = subtree.children[0]
@@ -836,8 +836,9 @@ def process_input(parser: Lark, database: Database, text: str) -> bool:
             tree = parser.parse(query_text)
             if any(isinstance(child, Token) and child.type == "EXIT" for child in tree.children):
                 return True
-            statement_tree = get_statement_tree(tree)
-            execute_statement(database, statement_tree)
+            query_tree = get_query_tree(tree)
+            # print(query_tree.pretty())
+            execute_statement(database, query_tree)
         except UnexpectedInput:
             print_prompt_message("Syntax error")
             return False
