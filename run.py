@@ -255,7 +255,7 @@ def format_message(error: Exception) -> str:
         return (
             f"Truncate table has failed: '{error.table_name}' is referenced by another table"
         )
-    raise TypeError(f"Unsupported error type: {type(error)!r}")
+    raise TypeError(f"Unexpected error type: {type(error)}")
 
 
 def print_prompt_message(message: str) -> None:
@@ -274,11 +274,11 @@ def get_query_tree(tree: ParseTree) -> Tree:
             child = subtree.children[0]
             if isinstance(child, Tree):
                 return child
-    raise ValueError("No query tree found")
+    raise ValueError("query 트리를 찾지 못함")
 
 
 def find_first_token(tree: Tree, token_type: str) -> Token | None:
-    # 필요한 token을 subtree 전체에서 재귀적으로 탐색한다.
+    # 필요한 token을 subtree 전체에서 재귀적으로 탐색하는 헬퍼함수
     for child in tree.children:
         if isinstance(child, Token) and child.type == token_type:
             return child
@@ -294,13 +294,13 @@ def get_named_child(tree: Tree, data_name: str) -> Tree:
     for child in tree.children:
         if isinstance(child, Tree) and child.data == data_name:
             return child
-    raise ValueError(f"Missing child tree: {data_name}")
+    raise ValueError(f"하위 트리가 없음: {data_name}")
 
 
 def get_identifier_from_tree(tree: Tree) -> str:
     token = find_first_token(tree, "IDENTIFIER")
     if token is None:
-        raise ValueError("Missing identifier")
+        raise ValueError("식별자가 없음")
     return validate_identifier(token.value)
 
 
@@ -314,7 +314,7 @@ def get_column_names(list_tree: Tree) -> list[str]:
         if isinstance(subtree, Tree) and subtree.data == "column_name":
             token = find_first_token(subtree, "IDENTIFIER")
             if token is None:
-                raise ValueError("Missing column identifier")
+                raise ValueError("컬럼 식별자가 없음")
             names.append(validate_identifier(token.value))
     return names
 
@@ -323,7 +323,7 @@ def parse_data_type(data_type_tree: Tree) -> tuple[str, int | None]:
     # grammar 상의 data_type subtree를 내부 metadata 표현으로 변환한다.
     tokens = [child for child in data_type_tree.children if isinstance(child, Token)]
     if not tokens:
-        raise ValueError("Malformed data type")
+        raise ValueError("data type 형식이 올바르지 않음")
     if tokens[0].type == "TYPE_INT":
         return "int", None
     if tokens[0].type == "TYPE_DATE":
@@ -331,7 +331,7 @@ def parse_data_type(data_type_tree: Tree) -> tuple[str, int | None]:
     if tokens[0].type == "TYPE_CHAR":
         length_token = next(token for token in tokens if token.type == "INT")
         return "char", int(length_token.value)
-    raise ValueError("Unsupported data type token")
+    raise ValueError("예상하지 못한 data type 토큰")
 
 
 def format_type(column: ColumnSchema) -> str:
@@ -532,7 +532,7 @@ def extract_create_schema(tree: Tree) -> TableSchema:
 
         constraint = node.children[0]
         if constraint.data == "primary_key_constraint":
-            # 과제 스펙상 PK 정의는 한 번만 허용한다.
+            # 이미 PK 정의 등장한 경우 Error raise
             if primary_key_defined:
                 raise DuplicatePrimaryKeyDefError()
             pk_list_tree = next(child for child in constraint.children if isinstance(child, Tree) and child.data == "column_name_list")
@@ -552,14 +552,14 @@ def extract_create_schema(tree: Tree) -> TableSchema:
         )
 
     schema = TableSchema(name=table_name, columns=columns, primary_key=primary_key, foreign_keys=foreign_keys)
-    # 스키마 내부 정합성을 먼저 맞춘 뒤, 다른 테이블과의 참조 검증은 별도로 수행한다.
+    # 스키마 내부 정합성을 먼저 맞춘 뒤, 다른 테이블과의 참조 검증은 별도로 수행
     validate_schema_constraints(schema)
     apply_primary_key_nullability(schema)
     return schema
 
 
 def validate_schema_constraints(schema: TableSchema) -> None:
-    # PK/FK가 실제 정의된 컬럼만 참조하는지 먼저 확인한다.
+    # PK/FK가 실제 정의된 컬럼만 참조하는지 확인
     column_names = {column.name for column in schema.columns}
     for pk_column in schema.primary_key:
         if pk_column not in column_names:
@@ -636,7 +636,7 @@ def token_to_value(token: Token, expected_type: str | None = None) -> Any:
         return strip_quotes(token.value)
     if token.type == "DATE":
         return token.value
-    raise ValueError(f"Unsupported literal token: {token.type}")
+    raise ValueError(f"지원하지 않는 리터럴 토큰: {token.type}")
 
 
 def extract_insert_payload(tree: Tree) -> tuple[str, list[str] | None, list[Token]]:
@@ -660,35 +660,42 @@ def extract_insert_payload(tree: Tree) -> tuple[str, list[str] | None, list[Toke
 def build_row(schema: TableSchema, column_names: list[str] | None, value_tokens: list[Token]) -> dict[str, Any]:
     # INSERT 입력을 스키마 순서의 row dict로 정규화한다.
     ordered_columns = [column.name for column in schema.columns]
+    column_map = {column.name: column for column in schema.columns}
     values_by_name: dict[str, Any] = {}
 
     if column_names is None:
         # 컬럼 목록이 없으면 테이블의 전체 컬럼 순서를 그대로 따른다.
         if len(value_tokens) != len(schema.columns):
-            raise ValueError("Invalid value count")
+            raise ValueError("값 개수가 올바르지 않음")
         target_columns = ordered_columns
     else:
-        # 컬럼 목록이 있으면 지정된 컬럼에만 값을 매핑한다.
+        # 컬럼 목록이 있으면 먼저 컬럼 집합 자체가 유효한지 검사한다.
+        seen_columns: set[str] = set()
+        for column_name in column_names:
+            if column_name not in column_map:
+                raise ValueError("알 수 없는 insert 컬럼")
+            if column_name in seen_columns:
+                raise ValueError("중복된 insert 컬럼")
+            seen_columns.add(column_name)
         if len(column_names) != len(value_tokens):
-            raise ValueError("Invalid value count")
+            raise ValueError("값 개수가 올바르지 않음")
         target_columns = column_names
 
-    column_map = {column.name: column for column in schema.columns}
     for column_name, token in zip(target_columns, value_tokens):
         column = column_map[column_name]
         raw_value = token_to_value(token, expected_type=column.type_name)
         # 과제에서 요구하는 타입 범위만 검사하고, char는 길이에 맞게 잘라 저장한다.
         if column.type_name == "int":
             if not isinstance(raw_value, int):
-                raise ValueError("Type mismatch")
+                raise ValueError("자료형이 일치하지 않음")
         elif column.type_name == "char":
             if not isinstance(raw_value, str):
-                raise ValueError("Type mismatch")
+                raise ValueError("자료형이 일치하지 않음")
             if column.length is not None:
                 raw_value = raw_value[: column.length]
         elif column.type_name == "date":
             if not isinstance(raw_value, str):
-                raise ValueError("Type mismatch")
+                raise ValueError("자료형이 일치하지 않음")
         values_by_name[column_name] = raw_value
 
     row: dict[str, Any] = {}
@@ -700,7 +707,7 @@ def build_row(schema: TableSchema, column_names: list[str] | None, value_tokens:
         if column.nullable:
             row[column.name] = None
             continue
-        raise ValueError("Missing non-null column")
+        raise ValueError("null이 될 수 없는 컬럼 값이 없음")
     return row
 
 
@@ -711,22 +718,22 @@ def extract_select_table_name(tree: Tree) -> str:
         if isinstance(child, Tree) and child.data in {"limit_clause", "offset_clause"}
     ]
     if extra_query_parts:
-        raise ValueError("Limit/offset is not supported")
+        raise ValueError("limit/offset은 지원하지 않음")
 
     select_list = next(child for child in tree.children if isinstance(child, Tree) and child.data == "select_list")
     if select_list.children:
-        raise ValueError("Only select * is supported")
+        raise ValueError("select * 만 지원함")
     table_expression = next(child for child in tree.children if isinstance(child, Tree) and child.data == "table_expression")
     if any(isinstance(child, Tree) and child.data == "where_clause" for child in table_expression.children):
-        raise ValueError("Where is not supported")
+        raise ValueError("where는 지원하지 않음")
     from_clause = next(child for child in table_expression.children if isinstance(child, Tree) and child.data == "from_clause")
     table_reference_list = next(child for child in from_clause.children if isinstance(child, Tree) and child.data == "table_reference_list")
     referred_tables = [child for child in table_reference_list.children if isinstance(child, Tree) and child.data == "referred_table"]
     if len(referred_tables) != 1:
-        raise ValueError("Only single-table select is supported")
+        raise ValueError("단일 테이블 select만 지원함")
     referred = referred_tables[0]
     if any(isinstance(child, Token) and child.type == "AS" for child in referred.children):
-        raise ValueError("Alias is not supported")
+        raise ValueError("alias는 지원하지 않음")
     return get_table_name(referred)
 
 
@@ -821,7 +828,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         # rename 시에는 대상 테이블명뿐 아니라 다른 테이블 FK의 ref_table도 같이 갱신한다.
         rename_items = [child for child in tree.children if isinstance(child, Tree) and child.data == "rename_item"]
         if len(rename_items) != 1:
-            raise ValueError("Only single rename is supported")
+            raise ValueError("단일 rename만 지원함")
         item = rename_items[0]
         names = [
             normalize_identifier(token.value)
@@ -848,16 +855,11 @@ def execute_statement(database: Database, tree: Tree) -> None:
         return
 
     if tree.data == "insert_query":
-        # INSERT는 대상 컬럼 검증 후 row를 구성해서 그대로 저장한다.
+        # INSERT는 row 구성 함수 안에서 컬럼 집합과 값 매핑을 함께 검증한다.
         table_name, column_list, value_tokens = extract_insert_payload(tree)
         schema = database.get_schema(table_name)
         if schema is None:
             raise NoSuchTableError("Insert")
-        if column_list is not None:
-            known_columns = {column.name for column in schema.columns}
-            for column_name in column_list:
-                if column_name not in known_columns:
-                    raise ValueError("Unknown insert column")
         row = build_row(schema, column_list, value_tokens)
         database.insert_row(table_name, row)
         print_prompt_message("The row is inserted")
@@ -871,7 +873,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         print_select(schema, database.get_rows(table_name))
         return
 
-    raise ValueError(f"Unsupported statement type: {tree.data}")
+    raise ValueError(f"지원하지 않는 statement 타입: {tree.data}")
 
 
 def process_input(parser: Lark, database: Database, text: str) -> bool:
