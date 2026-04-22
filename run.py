@@ -200,9 +200,10 @@ def normalize_identifier(name: str) -> str:
 
 
 def validate_identifier(name: str) -> str:
+    # 식별자는 소문자로 통일하고, 식별자로 예약어가 사용되는 경우를 필터링한다.
     normalized = normalize_identifier(name)
     if normalized in RESERVED_KEYWORDS:
-        raise ValueError("Reserved keyword cannot be used as identifier")
+        raise ValueError("예약어는 식별자로 사용되면 안 됨!")
     return normalized
 
 
@@ -352,6 +353,7 @@ class Database:
         names: list[str] = []
         with self.env.begin() as txn:
             cursor = txn.cursor()
+            # schema key만 훑어 현재 저장된 테이블 목록을 만든다.
             if cursor.set_range(encode_key("table:")):
                 for key, _ in cursor:
                     decoded = key.decode("utf-8")
@@ -415,6 +417,7 @@ class Database:
             if schema is None:
                 continue
             new_fk_list: list[ForeignKeySchema] = []
+            # 다른 테이블의 FK가 가리키는 이름도 함께 바꿔야 한다.
             for fk in schema.foreign_keys:
                 if fk.ref_table == old_name:
                     new_fk_list.append(
@@ -489,6 +492,7 @@ def extract_create_schema(tree: Tree) -> TableSchema:
             continue
         node = element.children[0]
         if node.data == "column_definition":
+            # 컬럼 정의와 제약 정의를 한 번의 순회에서 모은다.
             column_name = get_identifier_from_tree(get_named_child(node, "column_name"))
             if column_name in seen_columns:
                 raise DuplicateColumnDefError()
@@ -554,6 +558,7 @@ def apply_primary_key_nullability(schema: TableSchema) -> None:
 def validate_references(database: Database, schema: TableSchema) -> None:
     column_map = {column.name: column for column in schema.columns}
     for fk in schema.foreign_keys:
+        # FK 로컬 컬럼 수와 참조 컬럼 수는 먼저 맞아야 한다.
         if len(fk.columns) != len(fk.ref_columns):
             raise ReferenceTypeError()
 
@@ -565,6 +570,7 @@ def validate_references(database: Database, schema: TableSchema) -> None:
         for ref_column in fk.ref_columns:
             if ref_column not in ref_column_map:
                 raise ReferenceExistenceError()
+        # 참조 컬럼은 PK 정의와 정확히 일치해야 한다.
         if fk.ref_columns != ref_schema.primary_key:
             raise ReferenceNonPrimaryKeyError()
 
@@ -654,6 +660,7 @@ def build_row(schema: TableSchema, column_names: list[str] | None, value_tokens:
 
     row: dict[str, Any] = {}
     for column in schema.columns:
+        # 명시되지 않은 nullable 컬럼은 null로 채운다.
         if column.name in values_by_name:
             row[column.name] = values_by_name[column.name]
             continue
@@ -864,7 +871,7 @@ def main() -> None:
             while not buffer.strip().endswith(";"):
                 next_line = input()
                 buffer += " " + next_line
-                
+
             is_exit = process_input(parser, database, buffer)
             if is_exit:
                 break
