@@ -647,7 +647,7 @@ def format_rows_in_set(count: int) -> str:
 
 def print_explain(schema: TableSchema) -> None:
     print("-" * LINE_WIDTH)
-    print("column_name | type | null | key")
+    print("column_name\t| type\t| null\t| key")
     for column in schema.columns:
         key_parts: list[str] = []
         if column.name in schema.primary_key:
@@ -656,7 +656,7 @@ def print_explain(schema: TableSchema) -> None:
             key_parts.append("FOR")
         key_text = "/".join(key_parts)
         null_text = "Y" if column.nullable else "N"
-        print(f"{column.name} | {format_type(column)} | {null_text} | {key_text}")
+        print(f"{column.name}\t| {format_type(column)}\t| {null_text}\t| {key_text}")
     print("-" * LINE_WIDTH)
     print(format_rows_in_set(len(schema.columns)))
 
@@ -672,13 +672,13 @@ def print_show_tables(table_names: list[str]) -> None:
 def print_select(schema: TableSchema, rows: list[dict[str, Any]]) -> None:
     headers = [column.name.upper() for column in schema.columns]
     print("-" * LINE_WIDTH)
-    print(" | ".join(headers))
+    print("\t| ".join(headers))
     for row in rows:
         values: list[str] = []
         for column in schema.columns:
             value = row.get(column.name)
             values.append("null" if value is None else str(value))
-        print(" | ".join(values))
+        print("\t| ".join(values))
     print("-" * LINE_WIDTH)
     print(format_rows_in_set(len(rows)))
 

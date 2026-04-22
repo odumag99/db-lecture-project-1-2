@@ -81,6 +81,16 @@ class Project12CLITest(unittest.TestCase):
         self.assertIn(line, output)
         self.assertNotIn(f"{PROMPT}{line}", output)
 
+    def assert_table_line(self, output: str, expected_line: str) -> None:
+        expected_parts = [part.strip() for part in expected_line.split("|")]
+        for line in output.splitlines():
+            if "|" not in line:
+                continue
+            actual_parts = [part.strip() for part in line.split("|")]
+            if actual_parts == expected_parts:
+                return
+        self.fail(f"Did not find table line matching: {expected_line!r}")
+
     # Spec checklist
     # Common-1: schema must persist across reruns
     def test_spec_common_schema_persists_across_runs(self) -> None:
@@ -245,8 +255,8 @@ class Project12CLITest(unittest.TestCase):
                 + "\n",
             )
         self.assertIn("'child' table is created", output)
-        self.assertIn("fa | int | Y | FOR", output)
-        self.assertIn("fb | int | Y | FOR", output)
+        self.assert_table_line(output, "fa | int | Y | FOR")
+        self.assert_table_line(output, "fb | int | Y | FOR")
 
     # 2.1.1 CREATE TABLE-5c
     def test_spec_create_composite_primary_key_reference_fails_when_one_column_type_differs(self) -> None:
@@ -383,7 +393,7 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table auto_pk (id int, primary key (id));\nexplain auto_pk;\nexit;\n",
             )
-        self.assertIn("id | int | N | PRI", output)
+        self.assert_table_line(output, "id | int | N | PRI")
 
     # 2.1.1 CREATE TABLE-12
     def test_spec_create_without_primary_key_is_allowed(self) -> None:
@@ -394,7 +404,7 @@ class Project12CLITest(unittest.TestCase):
                 "create table nopk (id int, note char(2));\nexplain nopk;\nexit;\n",
             )
         self.assertIn("'nopk' table is created", output)
-        self.assertIn("id | int | Y |", output)
+        self.assert_table_line(output, "id | int | Y |")
 
     # 2.1.1 CREATE TABLE-13
     def test_spec_create_nullable_column_can_be_foreign_key(self) -> None:
@@ -412,7 +422,7 @@ class Project12CLITest(unittest.TestCase):
                 )
                 + "\n",
             )
-        self.assertIn("parent_id | int | Y | FOR", output)
+        self.assert_table_line(output, "parent_id | int | Y | FOR")
 
     # 2.1.1 CREATE TABLE-14
     def test_spec_create_multiple_foreign_keys_are_allowed(self) -> None:
@@ -431,8 +441,8 @@ class Project12CLITest(unittest.TestCase):
                 )
                 + "\n",
             )
-        self.assertIn("aid | int | Y | FOR", output)
-        self.assertIn("bid | int | Y | FOR", output)
+        self.assert_table_line(output, "aid | int | Y | FOR")
+        self.assert_table_line(output, "bid | int | Y | FOR")
 
     # 2.1.1 CREATE TABLE-14b
     def test_spec_create_multiple_foreign_keys_fails_when_one_foreign_key_is_invalid(self) -> None:
@@ -462,7 +472,7 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table MixedCase (ID int not null, Name char(2), primary key (ID));\ninsert into mixedcase (name, id) values (\"ab\", 1);\nselect * from MIXEDCASE;\nexit;\n",
             )
-        self.assertIn("1 | ab", output)
+        self.assert_table_line(output, "1 | ab")
 
     # 2.1.2 DROP TABLE-1
     def test_spec_drop_success_message(self) -> None:
@@ -537,8 +547,8 @@ class Project12CLITest(unittest.TestCase):
                 )
                 + "\n",
             )
-        self.assertIn("column_name | type | null | key", output)
-        self.assertIn("ref_id | int | N | PRI/FOR", output)
+        self.assert_table_line(output, "column_name | type | null | key")
+        self.assert_table_line(output, "ref_id | int | N | PRI/FOR")
         self.assertIn("1 row in set", output)
 
     # 2.1.3 EXPLAIN/DESCRIBE/DESC-2
@@ -556,8 +566,8 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table sample (id int not null, note char(4), primary key (id));\ndescribe sample;\nexit;\n",
             )
-        self.assertIn("column_name | type | null | key", output)
-        self.assertIn("note | char(4) | Y |", output)
+        self.assert_table_line(output, "column_name | type | null | key")
+        self.assert_table_line(output, "note | char(4) | Y |")
 
     # 2.1.3 EXPLAIN/DESCRIBE/DESC-4
     def test_spec_explain_reports_number_of_columns_as_row_count(self) -> None:
@@ -587,8 +597,8 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table sample (id int not null, note char(4), primary key (id));\ndesc sample;\nexit;\n",
             )
-        self.assertIn("column_name | type | null | key", output)
-        self.assertIn("id | int | N | PRI", output)
+        self.assert_table_line(output, "column_name | type | null | key")
+        self.assert_table_line(output, "id | int | N | PRI")
 
     # 2.1.3 EXPLAIN/DESCRIBE/DESC-7
     def test_spec_desc_reports_number_of_columns_as_row_count(self) -> None:
@@ -672,7 +682,7 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table alpha (id int not null, name char(3), primary key (id));\ninsert into alpha (name, id) values (\"abcdef\", 2);\nselect * from alpha;\nexit;\n",
             )
-        self.assertIn("2 | abc", output)
+        self.assert_table_line(output, "2 | abc")
 
     # 2.1.5 INSERT-3
     def test_spec_insert_without_column_list_uses_schema_order(self) -> None:
@@ -682,7 +692,7 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table alpha (id int not null, note char(3), primary key (id));\ninsert into alpha values (7, \"xyz\");\nselect * from alpha;\nexit;\n",
             )
-        self.assertIn("7 | xyz", output)
+        self.assert_table_line(output, "7 | xyz")
 
     # 2.1.5 INSERT-4
     def test_spec_insert_with_column_list_sets_missing_nullable_columns_to_null(self) -> None:
@@ -692,7 +702,7 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table alpha (id int not null, note char(3), primary key (id));\ninsert into alpha (id) values (7);\nselect * from alpha;\nexit;\n",
             )
-        self.assertIn("7 | null", output)
+        self.assert_table_line(output, "7 | null")
 
     # 2.1.5 INSERT-5
     def test_spec_insert_no_such_table_message(self) -> None:
@@ -709,7 +719,7 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table alpha (id int not null, note char(3), primary key (id));\nselect * from alpha;\nexit;\n",
             )
-        self.assertIn("ID | NOTE", output)
+        self.assert_table_line(output, "ID | NOTE")
 
     # 2.1.6 SELECT-2
     def test_spec_select_one_row_reports_one_row_in_set(self) -> None:
@@ -759,7 +769,7 @@ class Project12CLITest(unittest.TestCase):
                 workspace,
                 "create table alpha (id int not null, note char(3), primary key (id));\ninsert into alpha (id) values (1);\nselect * from alpha;\nexit;\n",
             )
-        self.assertIn("1 | null", output)
+        self.assert_table_line(output, "1 | null")
 
     # 2.1.6 SELECT-6
     def test_spec_select_no_such_table_message(self) -> None:
