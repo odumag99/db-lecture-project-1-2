@@ -157,10 +157,12 @@ def init_parser() -> Lark:
 
 
 def get_db_path() -> Path:
+    # DB 파일은 프로젝트 폴더 바로 아래에 둔다.
     return Path(__file__).resolve().parent / DB_FILENAME
 
 
 def open_env() -> lmdb.Environment:
+    # LMDB를 단일 파일 모드로 연다.
     db_path = get_db_path()
     return lmdb.open(str(db_path), map_size=MAP_SIZE, subdir=False, create=True)
 
@@ -170,12 +172,14 @@ def encode_key(key: str) -> bytes:
 
 
 def loads_json(raw: bytes | None) -> Any:
+    # LMDB에는 bytes로 저장되므로, 꺼낼 때는 JSON으로 복원해서 사용한다.
     if raw is None:
         return None
     return json.loads(raw.decode("utf-8"))
 
 
 def dumps_json(value: Any) -> bytes:
+    # 스키마와 row는 모두 JSON으로 직렬화해 저장한다.
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
 
 
@@ -264,6 +268,7 @@ def split_queries(buffer: str) -> list[str]:
 
 
 def get_query_tree(tree: ParseTree) -> Tree:
+    # command tree 아래에서 실제 query subtree만 꺼낸다.
     for subtree in tree.iter_subtrees_topdown():
         if subtree.data == "query":
             child = subtree.children[0]
@@ -273,6 +278,7 @@ def get_query_tree(tree: ParseTree) -> Tree:
 
 
 def find_first_token(tree: Tree, token_type: str) -> Token | None:
+    # 필요한 token을 subtree 전체에서 재귀적으로 탐색한다.
     for child in tree.children:
         if isinstance(child, Token) and child.type == token_type:
             return child
@@ -284,6 +290,7 @@ def find_first_token(tree: Tree, token_type: str) -> Token | None:
 
 
 def get_named_child(tree: Tree, data_name: str) -> Tree:
+    # 자주 꺼내 쓰는 named subtree를 헬퍼로 분리한다.
     for child in tree.children:
         if isinstance(child, Tree) and child.data == data_name:
             return child
@@ -313,6 +320,7 @@ def get_column_names(list_tree: Tree) -> list[str]:
 
 
 def parse_data_type(data_type_tree: Tree) -> tuple[str, int | None]:
+    # grammar 상의 data_type subtree를 내부 metadata 표현으로 변환한다.
     tokens = [child for child in data_type_tree.children if isinstance(child, Token)]
     if not tokens:
         raise ValueError("Malformed data type")
@@ -333,6 +341,7 @@ def format_type(column: ColumnSchema) -> str:
 
 
 def schema_from_dict(data: dict[str, Any]) -> TableSchema:
+    # LMDB에서 읽어온 dict를 다시 dataclass 기반 스키마 객체로 복원한다.
     return TableSchema(
         name=data["name"],
         columns=[ColumnSchema(**column) for column in data["columns"]],
@@ -371,22 +380,26 @@ class Database:
         return schema_from_dict(loads_json(raw))
 
     def put_schema(self, schema: TableSchema) -> None:
+        # 테이블 생성 시 schema와 next_row_id를 함께 초기화한다.
         with self.env.begin(write=True) as txn:
             txn.put(encode_key(table_schema_key(schema.name)), dumps_json(asdict(schema)))
             txn.put(encode_key(table_next_row_id_key(schema.name)), dumps_json(1))
 
     def delete_table(self, table_name: str) -> None:
+        # 테이블 삭제 시 schema, row metadata, 실제 row를 모두 제거한다.
         with self.env.begin(write=True) as txn:
             txn.delete(encode_key(table_schema_key(table_name)))
             txn.delete(encode_key(table_next_row_id_key(table_name)))
             self._delete_rows_in_txn(txn, table_name)
 
     def truncate_table(self, table_name: str) -> None:
+        # truncate는 schema를 유지하고 row만 비운 뒤 row id를 초기화한다.
         with self.env.begin(write=True) as txn:
             self._delete_rows_in_txn(txn, table_name)
             txn.put(encode_key(table_next_row_id_key(table_name)), dumps_json(1))
 
     def insert_row(self, table_name: str, row: dict[str, Any]) -> None:
+        # row는 순차 row id를 key에 붙여 저장한다.
         with self.env.begin(write=True) as txn:
             next_row_id = loads_json(txn.get(encode_key(table_next_row_id_key(table_name)))) or 1
             txn.put(encode_key(table_row_key(table_name, next_row_id)), dumps_json(row))
@@ -397,6 +410,7 @@ class Database:
         rows: list[dict[str, Any]] = []
         with self.env.begin() as txn:
             cursor = txn.cursor()
+            # row key prefix를 기준으로 현재 테이블 row만 연속해서 읽는다.
             if cursor.set_range(encode_key(prefix)):
                 for key, value in cursor:
                     decoded = key.decode("utf-8")
@@ -406,6 +420,7 @@ class Database:
         return rows
 
     def rename_table(self, old_name: str, new_name: str) -> None:
+        # 이름 변경 전에 기존 schema/row를 모두 메모리로 읽어 재구성한다.
         schemas = [self.get_schema(name) for name in self.list_table_names()]
         rows = self.get_rows(old_name)
         old_schema = self.get_schema(old_name)
@@ -429,6 +444,7 @@ class Database:
                     )
                 else:
                     new_fk_list.append(fk)
+            # 대상 테이블은 schema key 자체를 새 이름으로 다시 저장한다.
             if schema.name == old_name:
                 updated_schemas.append(
                     TableSchema(
@@ -449,6 +465,7 @@ class Database:
                 )
 
         with self.env.begin(write=True) as txn:
+            # 기존 키들을 지운 뒤, 갱신된 schema와 row를 새 이름 기준으로 다시 기록한다.
             self._delete_rows_in_txn(txn, old_name)
             txn.delete(encode_key(table_schema_key(old_name)))
             txn.delete(encode_key(table_next_row_id_key(old_name)))
@@ -463,6 +480,7 @@ class Database:
         prefix = table_row_prefix(table_name)
         cursor = txn.cursor()
         keys_to_delete: list[bytes] = []
+        # 순회 중 cursor를 바로 지우지 않기 위해 key를 먼저 수집한다.
         if cursor.set_range(encode_key(prefix)):
             for key, _ in cursor:
                 decoded = key.decode("utf-8")
@@ -478,6 +496,7 @@ def is_not_null_column(column_definition: Tree) -> bool:
 
 
 def extract_create_schema(tree: Tree) -> TableSchema:
+    # CREATE TABLE parse tree를 내부 스키마 표현으로 변환한다.
     table_name = get_table_name(tree)
     table_elements = next(child for child in tree.children if isinstance(child, Tree) and child.data == "table_element_list")
 
@@ -513,6 +532,7 @@ def extract_create_schema(tree: Tree) -> TableSchema:
 
         constraint = node.children[0]
         if constraint.data == "primary_key_constraint":
+            # 과제 스펙상 PK 정의는 한 번만 허용한다.
             if primary_key_defined:
                 raise DuplicatePrimaryKeyDefError()
             pk_list_tree = next(child for child in constraint.children if isinstance(child, Tree) and child.data == "column_name_list")
@@ -520,6 +540,7 @@ def extract_create_schema(tree: Tree) -> TableSchema:
             primary_key_defined = True
             continue
 
+        # FK는 로컬 컬럼 목록, 참조 테이블, 참조 컬럼 목록을 그대로 보존한다.
         fk_lists = [child for child in constraint.children if isinstance(child, Tree) and child.data == "column_name_list"]
         ref_table = get_table_name(constraint)
         foreign_keys.append(
@@ -531,12 +552,14 @@ def extract_create_schema(tree: Tree) -> TableSchema:
         )
 
     schema = TableSchema(name=table_name, columns=columns, primary_key=primary_key, foreign_keys=foreign_keys)
+    # 스키마 내부 정합성을 먼저 맞춘 뒤, 다른 테이블과의 참조 검증은 별도로 수행한다.
     validate_schema_constraints(schema)
     apply_primary_key_nullability(schema)
     return schema
 
 
 def validate_schema_constraints(schema: TableSchema) -> None:
+    # PK/FK가 실제 정의된 컬럼만 참조하는지 먼저 확인한다.
     column_names = {column.name for column in schema.columns}
     for pk_column in schema.primary_key:
         if pk_column not in column_names:
@@ -549,6 +572,7 @@ def validate_schema_constraints(schema: TableSchema) -> None:
 
 
 def apply_primary_key_nullability(schema: TableSchema) -> None:
+    # PK 컬럼은 명시 여부와 상관없이 null을 허용하지 않도록 덮어쓴다.
     pk_set = set(schema.primary_key)
     for column in schema.columns:
         if column.name in pk_set:
@@ -556,6 +580,7 @@ def apply_primary_key_nullability(schema: TableSchema) -> None:
 
 
 def validate_references(database: Database, schema: TableSchema) -> None:
+    # FK가 실제 기존 테이블의 PK를 정확한 순서와 타입으로 참조하는지 검사한다.
     column_map = {column.name: column for column in schema.columns}
     for fk in schema.foreign_keys:
         # FK 로컬 컬럼 수와 참조 컬럼 수는 먼저 맞아야 한다.
@@ -574,6 +599,7 @@ def validate_references(database: Database, schema: TableSchema) -> None:
         if fk.ref_columns != ref_schema.primary_key:
             raise ReferenceNonPrimaryKeyError()
 
+        # 각 컬럼 쌍에 대해 타입과 char 길이까지 정확히 일치해야 한다.
         for local_column, ref_column in zip(fk.columns, fk.ref_columns):
             local_meta = column_map.get(local_column)
             ref_meta = ref_column_map.get(ref_column)
@@ -586,6 +612,7 @@ def validate_references(database: Database, schema: TableSchema) -> None:
 
 
 def get_referencing_tables(database: Database, table_name: str) -> list[str]:
+    # DROP/TRUNCATE 전에 현재 테이블을 참조 중인 다른 테이블이 있는지 찾는다.
     referencing_tables: list[str] = []
     for name in database.list_table_names():
         schema = database.get_schema(name)
@@ -599,6 +626,7 @@ def get_referencing_tables(database: Database, table_name: str) -> list[str]:
 
 
 def token_to_value(token: Token, expected_type: str | None = None) -> Any:
+    # parser token을 내부 row 값으로 바꾸고, char 컬럼의 숫자 입력은 문자열로 맞춘다.
     if token.type == "INT":
         value = int(token.value)
         if expected_type == "char":
@@ -612,6 +640,7 @@ def token_to_value(token: Token, expected_type: str | None = None) -> Any:
 
 
 def extract_insert_payload(tree: Tree) -> tuple[str, list[str] | None, list[Token]]:
+    # INSERT문에서 대상 테이블, 컬럼 목록, 리터럴 토큰 목록을 분리해서 뽑는다.
     table_name = get_table_name(tree)
     column_list: list[str] | None = None
     value_tokens: list[Token] = []
@@ -629,14 +658,17 @@ def extract_insert_payload(tree: Tree) -> tuple[str, list[str] | None, list[Toke
 
 
 def build_row(schema: TableSchema, column_names: list[str] | None, value_tokens: list[Token]) -> dict[str, Any]:
+    # INSERT 입력을 스키마 순서의 row dict로 정규화한다.
     ordered_columns = [column.name for column in schema.columns]
     values_by_name: dict[str, Any] = {}
 
     if column_names is None:
+        # 컬럼 목록이 없으면 테이블의 전체 컬럼 순서를 그대로 따른다.
         if len(value_tokens) != len(schema.columns):
             raise ValueError("Invalid value count")
         target_columns = ordered_columns
     else:
+        # 컬럼 목록이 있으면 지정된 컬럼에만 값을 매핑한다.
         if len(column_names) != len(value_tokens):
             raise ValueError("Invalid value count")
         target_columns = column_names
@@ -645,6 +677,7 @@ def build_row(schema: TableSchema, column_names: list[str] | None, value_tokens:
     for column_name, token in zip(target_columns, value_tokens):
         column = column_map[column_name]
         raw_value = token_to_value(token, expected_type=column.type_name)
+        # 과제에서 요구하는 타입 범위만 검사하고, char는 길이에 맞게 잘라 저장한다.
         if column.type_name == "int":
             if not isinstance(raw_value, int):
                 raise ValueError("Type mismatch")
@@ -704,6 +737,7 @@ def format_rows_in_set(count: int) -> str:
 
 
 def print_explain(schema: TableSchema) -> None:
+    # explain 계열은 컬럼 메타데이터를 표 형태로 출력한다.
     print("-" * LINE_WIDTH)
     print("column_name\t| type\t| null\t| key")
     for column in schema.columns:
@@ -720,6 +754,7 @@ def print_explain(schema: TableSchema) -> None:
 
 
 def print_show_tables(table_names: list[str]) -> None:
+    # show tables는 테이블 이름만 한 줄씩 출력한다.
     print("-" * LINE_WIDTH)
     for name in table_names:
         print(name)
@@ -728,6 +763,7 @@ def print_show_tables(table_names: list[str]) -> None:
 
 
 def print_select(schema: TableSchema, rows: list[dict[str, Any]]) -> None:
+    # 저장된 row를 스키마 컬럼 순서대로 정렬해 출력한다.
     headers = [column.name.upper() for column in schema.columns]
     print("-" * LINE_WIDTH)
     print("\t| ".join(headers))
@@ -743,6 +779,7 @@ def print_select(schema: TableSchema, rows: list[dict[str, Any]]) -> None:
 
 def execute_statement(database: Database, tree: Tree) -> None:
     if tree.data == "create_table_query":
+        # CREATE TABLE은 스키마 추출 -> 참조 검증 -> 저장 순서로 처리한다.
         schema = extract_create_schema(tree)
         if database.table_exists(schema.name):
             raise TableExistenceError()
@@ -752,6 +789,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         return
 
     if tree.data == "drop_table_query":
+        # 다른 테이블이 참조 중이면 삭제를 막아야 한다.
         table_name = get_table_name(tree)
         if not database.table_exists(table_name):
             raise NoSuchTableError("Drop table")
@@ -762,6 +800,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         return
 
     if tree.data in {"explain_query", "describe_query", "desc_query"}:
+        # EXPLAIN/DESCRIBE/DESC는 같은 출력 함수를 공유한다.
         table_name = get_table_name(tree)
         schema = database.get_schema(table_name)
         if schema is None:
@@ -779,6 +818,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         return
 
     if tree.data == "rename_table_query":
+        # rename 시에는 대상 테이블명뿐 아니라 다른 테이블 FK의 ref_table도 같이 갱신한다.
         rename_items = [child for child in tree.children if isinstance(child, Tree) and child.data == "rename_item"]
         if len(rename_items) != 1:
             raise ValueError("Only single rename is supported")
@@ -797,6 +837,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         return
 
     if tree.data == "truncate_table_query":
+        # 참조 중인 테이블이면 truncate할 수 없다.
         table_name = get_table_name(tree)
         if not database.table_exists(table_name):
             raise NoSuchTableError("Truncate table")
@@ -807,6 +848,7 @@ def execute_statement(database: Database, tree: Tree) -> None:
         return
 
     if tree.data == "insert_query":
+        # INSERT는 대상 컬럼 검증 후 row를 구성해서 그대로 저장한다.
         table_name, column_list, value_tokens = extract_insert_payload(tree)
         schema = database.get_schema(table_name)
         if schema is None:
@@ -847,11 +889,14 @@ def process_input(parser: Lark, database: Database, text: str) -> bool:
             # print(query_tree.pretty())
             execute_statement(database, query_tree)
         except UnexpectedInput:
+            # parse 단계에서 실패한 경우는 바로 Syntax error로 처리한다.
             print_prompt_message("Syntax error")
             return False
         except DBError as error:
+            # 과제에서 요구하는 에러 메시지는 DBError 계열로 구분해 출력한다.
             print_prompt_message(format_message(error))
         except Exception:
+            # 지원하지 않는 구문이나 내부 검증 실패도 동일하게 Syntax error로 본다.
             print_prompt_message("Syntax error")
             return False
     return False
